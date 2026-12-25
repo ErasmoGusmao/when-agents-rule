@@ -72,6 +72,7 @@ const WarRoundLimit = {
             console.error('[round limit] the match did not end cleanly', e);
             if (l.failed) return;
             l.failed = true;
+            if (!game.gameStarted) WarRoundLimit.silence(mgr);
             if (ui && ui.arenaEndFailed) ui.arenaEndFailed(!!game.gameStarted);
         };
         // The last steps may come later, after the closing statements, so they are watched
@@ -100,6 +101,18 @@ const WarRoundLimit = {
         try { game.endArenaManually(); } catch (e) { broken(e); }
         // Still running: no further round opens all the same (the barriers below).
         if (game.gameStarted) broken(new Error('still running'));
+    },
+
+    // The match is over but stop() may not have run: what it would have cut off is cut
+    // off here, and the survey that follows the closing statements is not begun.
+    silence(mgr) {
+        mgr._stopped = true;
+        mgr.runSeatEvaluation = async () => null;
+        // A closing question may still be on its way out: it hands in its abort handle
+        // just before it is sent, and is cut off there.
+        const late = () => { mgr._finalWordAborts = Object.assign([], { push: a => a.abort() }); };
+        const each = [() => mgr.cancelFinalWords(), late, ...mgr.aiControllers.map(c => () => mgr.abortLanes(c, 'match stopped'))];
+        for (const cut of each) try { cut(); } catch (e) { console.error('[round limit]', e); }
     },
 
     // Takes the watch above off the screen's methods; set anew by every ending.

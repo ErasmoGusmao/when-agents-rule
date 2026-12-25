@@ -220,6 +220,33 @@ test('an ending that broke in one match does not silence the next, nor bring its
     await second.linger();
     assert.deepEqual([first.failures, second.failures], [[false], [false]]);
 }));
+for (const when of ['before it does anything', 'once it is done']) for (const what of ['the survey', 'a retry'])
+    test(`stop() breaks ${when}: ${what} makes no call after the message`, () => withSim({ delay: (nth, id, kind) => (kind === 'closing' ? 300 : 0), fail: (nth, id, kind) => (what === 'a retry' && kind === 'closing' ? 429 : 0) }, async (sim, url) => {
+        const h = await match(sim, url, { rounds: 2, skip: false }), stop = h.mgr.stop.bind(h.mgr);
+        let surveys = 0, lanes = 0;
+        h.mgr.postMatchSurveyActive = () => what === 'the survey';
+        h.mgr.runSeatEvaluation = async () => { surveys++; return null; };
+        const abort = h.mgr.abortLanes.bind(h.mgr);
+        h.mgr.abortLanes = (c, why) => { lanes++; abort(c, why); if (lanes === 1) throw new Error('one seat breaks'); };
+        h.mgr.stop = (...a) => { if (/done/.test(when)) { try { stop(...a); } catch (e) { /* as arranged */ } } throw new Error('broken'); };
+        await h.play(() => !h.failures.length, 8000);
+        const all = () => ['turn', 'closing', 'other'].map(k => calls(sim, k)), before = all();
+        await new Promise(r => setTimeout(r, 2500));
+        await h.linger();
+        assert.deepEqual(h.failures, [false]);
+        assert.deepEqual([before, surveys], [[[2, 2], [0, 0], [0, 0]], 0]);
+        assert.deepEqual(all(), before, 'not even the closing questions, which were about to go out');
+        assert.equal(h.mgr._stopped, true);
+        assert.ok(lanes >= 2, 'one seat that breaks does not spare the others');
+    }));
+test('silenced while the closing questions are out: they are cancelled', () => withSim({ delay: (nth, id, kind) => (kind === 'closing' ? 5000 : 0) }, async (sim, url) => {
+    const h = await match(sim, url, { rounds: 1, skip: false });
+    await h.play(() => !(calls(sim, 'closing').every(c => c === 1)), 8000);
+    const out = h.mgr._finalWordAborts.slice();
+    assert.equal(out.length, 2);
+    h.m.exec('WarRoundLimit').silence(h.mgr);
+    assert.ok(out.every(a => a.signal.aborted));
+}));
 test('an ending that does nothing is tried once and said once, also when only rule-based seats are left', () => withSim({}, async (sim, url) => {
     for (const botsOnly of [false, true]) {
         const h = await match(sim, url, { rounds: botsOnly ? 10 : 2, bots: 2 });
