@@ -47,22 +47,45 @@ const WarRoundLimit = {
         // for ever, which is an ignored limit.
         for (const [name, type] of [['_roundNo', 'number'], ['_roundPhase', 'string'], ['turnInterval', 'number']])
             if (typeof mgr[name] !== type) throw new Error('round limit: ' + name);
-        mgr._roundLimit = { rounds: options.rounds, skipFinalWords: options.skipFinalWords, reached: false, failed: false, waited: null, seenAt: null };
+        mgr._roundLimit = { rounds: options.rounds, skipFinalWords: options.skipFinalWords, reached: false, noModels: false, failed: false, waited: null, seenAt: null };
         mgr.noteMatchEvent({ kind: 'round_limit_set', maxRounds: options.rounds || null, skipFinalWords: options.skipFinalWords,
             params: [options.rounds ? String(options.rounds) : 'none', options.skipFinalWords ? 'no final words' : 'final words'] });
     },
 
-    // Round N has been applied: end the match, once.
-    end(mgr) {
-        const l = mgr._roundLimit, game = mgr.game;
+    // Every model is out and at least two rule-based seats play on: no round will be
+    // asked again, so the limit would never be reached. A paused model may come back.
+    onlyBotsLeft(mgr) {
+        const game = mgr.game, seats = mgr.aiControllers;
+        return seats.length > 0 && seats.every(c => c.defeated)
+            && game.aiManager.aiPlayers.filter(ai => !game.isPlayerEliminated(ai)).length > 1;
+    },
+
+    // Round N has been applied, or no model is left to ask: end the match, once.
+    end(mgr, noModels = false) {
+        const l = mgr._roundLimit, game = mgr.game, ui = game.ui;
         l.reached = true;
-        mgr.noteMatchEvent({ kind: 'round_limit', round: mgr._roundNo, maxRounds: l.rounds, params: [mgr._roundNo + '/' + l.rounds] });
-        try { game.endArenaManually(); } catch (e) { console.error('[round limit] could not end the match', e); }
-        if (game.gameStarted) {
-            // No further round opens (the barriers below). Say so; the End button remains.
+        l.noModels = noModels;
+        mgr.noteMatchEvent({ kind: 'round_limit', round: mgr._roundNo, maxRounds: l.rounds, ...(noModels ? { reason: 'no_models' } : {}),
+            params: [mgr._roundNo + '/' + l.rounds] });
+        // An ending that breaks halfway is said on screen, once, with the record saved.
+        const broken = e => {
+            console.error('[round limit] the match did not end cleanly', e);
+            if (l.failed) return;
             l.failed = true;
-            if (game.ui && game.ui.showErrorMessage) game.ui.showErrorMessage(t('ar.limitEndFailed', { n: l.rounds }));
+            if (ui && ui.arenaEndFailed) ui.arenaEndFailed(!!game.gameStarted, l.rounds);
+        };
+        // The last two steps may come later, after the closing statements.
+        for (const name of ['teardownSpectatorUI', 'showArenaSummary']) {
+            const inner = ui && ui[name], own = !!ui && Object.prototype.hasOwnProperty.call(ui, name);
+            if (typeof inner !== 'function') continue;
+            ui[name] = function (...args) {
+                if (own) ui[name] = inner; else delete ui[name];
+                try { return inner.apply(this, args); } catch (e) { broken(e); }
+            };
         }
+        try { game.endArenaManually(); } catch (e) { broken(e); }
+        // Still running: no further round opens all the same (the barriers below).
+        if (game.gameStarted) broken(new Error('still running'));
     },
 
     attach() {
@@ -85,6 +108,7 @@ const WarRoundLimit = {
         // First barrier: between round N and round N+1.
         wrap('updateTurnBased', inner => function (now, pausing) {
             const l = this._roundLimit;
+            if (l && l.rounds && !l.reached && !pausing && WarRoundLimit.onlyBotsLeft(this)) { WarRoundLimit.end(this, true); return; }
             if (l && l.rounds && this._roundPhase !== 'wait' && this._roundNo >= l.rounds) {
                 if (l.reached) return;
                 // The last orders get their moment in time the match really ran. A pause is

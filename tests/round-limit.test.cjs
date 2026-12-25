@@ -11,23 +11,24 @@ const read = f => fs.readFileSync(path.join(ROOT, f), 'utf8').replace(/\r\n/g, '
 const LIMIT = read('js/round-limit.js');
 const turn = () => new Promise(resolve => setImmediate(resolve));
 
-async function match(sim, url, { lockstep = null, rounds = 0, skip = true, lanes = 1, timeoutMs = 60000, edit = null, realm = null, attach = true } = {}) {
+async function match(sim, url, { bots = 0, lockstep = null, rounds = 0, skip = true, lanes = 1, timeoutMs = 60000, edit = null, realm = null, attach = true } = {}) {
     const m = realm || new Realm({ seed: 5 });
     if (!realm) {
         Object.assign(m.context, { AbortController, URL, fetch: (u, o) => fetch(u, o) });
         if (edit) m.exec(edit);
         if (attach) m.exec(LIMIT);
     }
-    const g = m.game, errors = [];
+    const g = m.game, errors = [], failures = [];
     Object.assign(g.ui, { roundOptions: turnBased => ({ rounds: turnBased ? rounds : 0, skipFinalWords: skip }),
-        spectatorPowerScore: ai => ai.seat, showErrorMessage: s => errors.push(s) });
+        spectatorPowerScore: ai => ai.seat, showErrorMessage: s => errors.push(s), arenaEndFailed: (running, n) => failures.push([running, n]) });
     const ended = [];
     g.ui.showArenaSummary = (winner, reason) => ended.push({ winner, reason });
     const model = name => ({ name, endpoint: url, model: name, provider: 'openai', maxTokens: 512, language: 'en', lanes, auth: { type: 'none' } });
     let done = false, error = null;
     m.rafQueue.length = 0;
     g._startArenaFromSetup({ seed: 'limit', difficulty: 'easy', mapSize: 800, turnBased: true, roundTimeoutMs: timeoutMs, lockstepSliceMs: lockstep,
-        setup: [{ civ: 'greek', type: 'llm', connection: model('sim-a') }, { civ: 'persian', type: 'llm', connection: model('sim-b') }] })
+        setup: [{ civ: 'greek', type: 'llm', connection: model('sim-a') }, { civ: 'persian', type: 'llm', connection: model('sim-b') },
+            ...['egyptian', 'roman'].slice(0, bots).map(civ => ({ civ, type: 'ki' }))] })
         .then(() => { done = true; }, e => { error = e; done = true; });
     const until = Date.now() + 20000;
     while (!done && Date.now() < until) { m.frame(); await turn(); }
@@ -42,7 +43,7 @@ async function match(sim, url, { lockstep = null, rounds = 0, skip = true, lanes
     };
     // Long after the end: a call that should not be made would be made here.
     const linger = async () => { for (let i = 0; i < 1500; i++) { m.frame(); if (i % 5 === 0) await turn(); } await new Promise(r => setTimeout(r, 60)); };
-    return { m, g, mgr, events, ended, errors, play, linger };
+    return { m, g, mgr, events, ended, errors, failures, play, linger };
 }
 async function withSim(options, body) {
     const sim = createSimulatedLlm(options), url = await sim.listen();
@@ -143,7 +144,45 @@ test('second barrier: when the match cannot be ended, still no round opens', () 
     assert.equal(h.g.gameStarted, true, 'the end failed, as arranged');
     assert.equal(asked, 1);
     assert.deepEqual([h.mgr._roundNo, ...calls(sim, 'turn')], [2, 2, 2]);
-    assert.equal(h.errors.length, 1, 'and the viewer is told');
+    assert.deepEqual(h.failures, [[true, 2]], 'and the viewer is told, once');
+}));
+
+for (const [what, breakIt] of [
+    ['the harness does not stop', h => { h.mgr.stop = () => { throw new Error('broken'); }; }],
+    ['the board does not close', h => { h.g.ui.teardownSpectatorUI = () => { throw new Error('broken'); }; }],
+    ['the results do not show', h => { h.g.ui.showArenaSummary = () => { throw new Error('broken'); }; }]])
+    for (const skip of [true, false]) test(`an ending that breaks halfway is said once (${what}${skip ? '' : ', after the closing statements'})`, () => withSim({}, async (sim, url) => {
+        const h = await match(sim, url, { rounds: 2, skip });
+        breakIt(h);
+        await h.play(() => !h.failures.length, 8000);
+        await h.linger();
+        assert.deepEqual(h.failures, [[false, 2]]);
+        assert.deepEqual(calls(sim, 'turn'), [2, 2]);
+        if (/board/.test(what)) assert.equal(h.ended.length, 1, 'the results are shown all the same');
+    }));
+
+for (const bots of [2, 1, 0]) test(`every model defeated, ${bots} rule-based seat(s) left: the match ends`, () => withSim({}, async (sim, url) => {
+    const h = await match(sim, url, { rounds: 10, bots });
+    await h.play(() => h.mgr._roundNo < 3);
+    for (const ai of h.g.aiManager.aiPlayers.slice(0, 2)) ai._eliminated = true;
+    await h.play(() => h.g.gameStarted, 8000);
+    await h.linger();
+    assert.equal(h.g.gameStarted, false);
+    assert.deepEqual(h.ended.map(e => e.reason), [bots === 2 ? 'manual' : bots === 1 ? 'last_standing' : 'mutual_destruction']);
+    assert.equal(h.mgr._roundLimit.noModels, bots === 2);
+    if (bots === 2) assert.equal(h.ended[0].winner.seat, 3, 'the higher score wins');
+    assert.ok(calls(sim, 'turn').every(c => c <= 3));
+}));
+test('rule-based seats play on while one model stands, while the models are paused, and without a limit', () => withSim({}, async (sim, url) => {
+    for (const [rounds, act] of [[50, h => { h.g.aiManager.aiPlayers[0]._eliminated = true; }], [50, h => h.mgr.aiControllers.forEach(c => { c.paused = true; })],
+        [0, h => h.g.aiManager.aiPlayers.slice(0, 2).forEach(ai => { ai._eliminated = true; })]]) {
+        const h = await match(sim, url, { rounds, bots: 2 });
+        await h.play(() => h.mgr._roundNo < 2);
+        act(h);
+        await h.linger();
+        assert.equal(h.g.gameStarted, true);
+        h.mgr.stop();
+    }
 }));
 
 test('second barrier: a round opened past the limit by other means sends no request', () => withSim({}, async (sim, url) => {
@@ -328,12 +367,44 @@ test('a refused value, typed or stored, still blocks after an import', () => {
 test('a quick match, which has no rounds, does not start either when the questions cannot be skipped', () => {
     const h = screen({ limit: false }), ui = h.ui;
     Object.assign(ui, { quickMatchModel: () => ({ id: 1 }), slotToSetupEntry: s => s });
-    ui.setMaxRounds('3');
-    assert.equal(ui.quickMatch(), 'started', 'real time: the limit does not apply');
     ui.setSkipFinalWords(true);
-    assert.equal(ui.quickMatch(), null);
-    assert.equal(h.started.length, 1);
-    assert.match(h.said.pop(), /not started/);
+    for (const limit of ['', '3']) {
+        ui.setMaxRounds(limit);
+        assert.equal(ui.quickMatch(), null);
+        assert.match(h.said.pop(), /not started/);
+    }
+    assert.equal(h.started.length, 0);
+});
+test('a quick match asks first when a limit is set, valid or not, and only then', () => {
+    const h = screen(), ui = h.ui, asked = [];
+    Object.assign(ui, { quickMatchModel: () => ({ id: 1 }), slotToSetupEntry: s => s, showConfirm: (text, yes, o) => asked.push({ text, yes, o }) });
+    assert.equal(ui.quickMatch(), 'started');
+    assert.equal(asked.length, 0);
+    for (const [value, says] of [['3', /Limit: 3 rounds/], ['abc', /Invalid round limit/]]) {
+        h.started.length = 0;
+        ui.setMaxRounds(value);
+        assert.equal(ui.quickMatch(), null);
+        assert.equal(h.started.length, 0, 'nothing starts before the answer');
+        const q = asked.pop();
+        assert.match(q.text, says); assert.match(q.text, /real time, without rounds/);
+        q.yes();
+        assert.equal(h.started.length, 1);
+    }
+});
+test('a broken ending: the record is saved at once, a dialog stays, and it can be saved again', () => {
+    for (const [running, says] of [[true, /could not be ended/], [false, /broke off/]]) {
+        const h = screen(), ui = h.ui, asked = []; let saved = 0;
+        Object.assign(ui, { downloadTranscripts: () => { saved++; }, hideFinalWordsWait() { throw new Error('gone'); }, showConfirm: (text, yes, o) => asked.push({ text, yes, o }) });
+        ui.game.openAIAIManager = { transcripts: { matchId: 'm1' } };
+        ui.arenaEndFailed(running, 3);
+        assert.equal(saved, 1);
+        assert.match(asked[0].text, says); assert.match(asked[0].text, /downloads/);
+        asked[0].yes();
+        assert.equal(saved, 2);
+        ui._lastAutoSavedMatchId = 'm1';
+        ui.arenaEndFailed(running, 3);
+        assert.equal(saved, 2, 'not twice when the results screen had saved it');
+    }
 });
 test('the last look is taken before anything of the match is shown, and a broken setting is not swallowed', () => {
     const h = screen({ limit: false });
@@ -353,6 +424,8 @@ test('a match the limit ended says so, and is saved even with auto-save off', ()
     const h = screen(), mgr = h.ui.game.openAIAIManager = { turnBased: true, _roundLimit: { rounds: 3, reached: true } };
     assert.equal(h.ui.endedByRoundLimit(), true);
     assert.match(h.ui.summaryReasonText('manual'), /Round limit reached/);
+    mgr._roundLimit.noModels = true;
+    assert.match(h.ui.summaryReasonText('manual'), /No model left in play/);
     mgr._roundLimit.reached = false;
     assert.equal(h.ui.endedByRoundLimit(), false);
     assert.doesNotMatch(h.ui.summaryReasonText('manual'), /Round limit reached/);

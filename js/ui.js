@@ -792,6 +792,17 @@ class UIManager {
         const max = mgr._roundLimit && mgr._roundLimit.rounds;
         return max ? t('spec.roundOf', { n: mgr._roundNo, max }) : t('spec.round', { n: mgr._roundNo });
     }
+    // The limit's ending broke halfway: say so in a dialog that stays, and save the
+    // record at once, since the results screen that would offer it may never come.
+    arenaEndFailed(stillRunning, n) {
+        const save = () => this.downloadTranscripts();
+        const text = t(stillRunning ? 'ar.limitEndFailed' : 'ar.limitEndBroken', { n }) + ' ' + t('ar.endSaved');
+        try { this.hideFinalWordsWait(); } catch (e) { /* the message below matters more */ }
+        const rec = this.game.openAIAIManager && this.game.openAIAIManager.transcripts;
+        if (rec && this._lastAutoSavedMatchId !== rec.matchId) save();
+        try { this.showConfirm(text, save, { title: t('ar.endFailedTitle'), confirmLabel: t('ar.endSaveAgain'), cancelLabel: t('ar.endClose') }); }
+        catch (e) { this.showErrorMessage(text); }
+    }
     endedByRoundLimit() {
         const l = this.game && this.game.openAIAIManager && this.game.openAIAIManager._roundLimit;
         return !!(l && l.reached);
@@ -2737,7 +2748,13 @@ class UIManager {
         if (ta) { this._arenaConfig.prompt = ta.value; this.saveArenaConfig(); }
         const setup = [this.slotToSetupEntry({ civ: 'greek', control: m.id }),
                        this.slotToSetupEntry({ civ: 'persian', control: 'ki' })];
-        return this.startLimitedArena(false, () => this.game.startArenaFromSetup({ setup, difficulty: 'easy', turnBased: false, preset: 'quick-match' }));
+        const start = () => this.startLimitedArena(false, () => this.game.startArenaFromSetup({ setup, difficulty: 'easy', turnBased: false, preset: 'quick-match' }));
+        // Real time has no rounds: a limit on the screen, valid or not, will not hold here.
+        const limit = this.maxRoundsState();
+        if ((limit.ok && !limit.rounds) || this.roundLimitBlocked(false)) return start();
+        this.showConfirm(t('ar.quickNoLimit', { limit: this.roundLimitText(true) }), start,
+            { title: t('ar.quickNoLimitTitle'), confirmLabel: t('ar.quickNoLimitGo'), cancelLabel: t('dlg.cancel') });
+        return null;
     }
 
     // Rematch: the match that just ended, again -- same seats and settings, same map
@@ -6453,7 +6470,7 @@ class UIManager {
     // Arena benchmark summary
     // ----------------------------------------------------------------
     summaryReasonKey(reason) {
-        if (reason === 'manual' && this.endedByRoundLimit()) return 'sum.reason.round_limit';
+        if (reason === 'manual' && this.endedByRoundLimit()) return this.game.openAIAIManager._roundLimit.noModels ? 'sum.reason.no_models' : 'sum.reason.round_limit';
         const key = 'sum.reason.' + reason;
         return t(key) !== key ? key : 'sum.reason.gameover';
     }
