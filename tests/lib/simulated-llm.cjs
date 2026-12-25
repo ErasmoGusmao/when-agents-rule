@@ -29,7 +29,7 @@ function createSimulatedLlm({ delay = 0, fail = null } = {}) {
             state.stats.models++;
             return send(200, { object: 'list', data: ['sim-a', 'sim-b'].map(id => ({ id, object: 'model', owned_by: 'simulated' })) });
         }
-        if (req.method !== 'POST' || !/\/chat\/completions$/.test(req.url)) return send(404, { error: { message: 'not here' } });
+        if (req.method !== 'POST' || !/^\/v1\/chat\/completions$/.test(req.url)) return send(404, { error: { message: 'not here' } });
         const chunks = [];
         req.on('data', c => chunks.push(c));
         req.on('end', () => {

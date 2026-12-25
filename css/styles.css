@@ -1434,6 +1434,7 @@ body.spectator-mode #unitInfo.spectator-card {
 .seat-ready.err .seat-dot { background: #d9534f; }
 .seat-ready.err { color: #e8a29f; cursor: pointer; }
 .seat-ready.ok { color: #9fd3ad; }
+.seat-ready[onclick] { cursor: pointer; }
 @keyframes seatPulse { from { opacity: 0.45; } to { opacity: 1; } }
 #setupStartBtn.blocked { opacity: 0.55; }
 /* The MCP entry's card: commands to copy. */

@@ -454,7 +454,8 @@
                 return { cls: 'err', text: t('seat.waitHarness') };
             }
             const c = this._seatChecks && this._seatChecks.get(this.seatCheckKey(m));
-            if (!c) return { cls: 'idle', text: t('seat.unchecked') };
+            if (!c) return this.autoToolCheckEnabled() ? { cls: 'idle', text: t('seat.unchecked') }
+                : { cls: 'idle', text: t('seat.checkByHand'), title: t('seat.checkByHandTip') };
             if (c.state === 'checking') return { cls: 'pending', text: t('seat.checking') };
             return c.ok ? { cls: 'ok', text: t('seat.ready') } : { cls: 'err', text: c.word || t('seat.failed'), title: c.text };
         },
@@ -471,7 +472,7 @@
         seatReadyHtml(slot, i) {
             const r = this.seatReadiness(slot, i);
             const e = s => this.escapeHtml(String(s == null ? '' : s));
-            const retry = r.cls === 'err' && slot.control !== 'ki' ? ` onclick="event.stopPropagation(); game.ui.retrySeatCheck(${i})"` : '';
+            const retry = (r.cls === 'err' || r.cls === 'idle') && slot.control !== 'ki' ? ` onclick="event.stopPropagation(); game.ui.retrySeatCheck(${i})"` : '';
             return `<span class="seat-ready ${r.cls}" id="seatReady${i}" title="${e(r.title || r.text)}"${retry}><span class="seat-dot"></span><span class="seat-word">${e(r.text)}</span></span>`;
         },
         retrySeatCheck(i) {
@@ -480,12 +481,26 @@
             if (!m) return;
             if (m.provider === 'mcp') { WarMcpLink.shared(this.mcpHub(m)).connect(); return this.refreshSeatDots(); }
             if (this._seatChecks) this._seatChecks.delete(this.seatCheckKey(m));
+            this.refreshSeatReadiness(this.seatCheckKey(m));
+        },
+        // The tool check is one real, billed request per model, sent as soon as the seats
+        // are drawn. Switched off, it is sent only on a click on the seat's dot, and a seat
+        // nobody checked may start; one whose check failed still may not.
+        autoToolCheckEnabled() { return !(this._arenaConfig && this._arenaConfig.autoToolCheck === false); },
+        setAutoToolCheck(on) {
+            if (!this._arenaConfig) return;
+            this._arenaConfig.autoToolCheck = !!on;
+            this.saveSetup();
             this.refreshSeatReadiness();
         },
         // Runs after the seats are drawn: start the checks still missing, list the MCP
         // seats with their hub, and keep the dots and the start button current.
-        refreshSeatReadiness() {
+        // `asked`: the key of a model whose dot was clicked, checked even with the
+        // automatic check off.
+        refreshSeatReadiness(asked = null) {
             if (this._setupMode === 'campaign') return;
+            const auto = document.getElementById('setupAutoToolCheck');
+            if (auto) auto.checked = this.autoToolCheckEnabled();
             const slots = this.setupSlots().slice(0, this.setupSlotCount());
             const models = this._arenaConfig.models || [];
             this._seatChecks = this._seatChecks || new Map();
@@ -508,6 +523,7 @@
                     this._seatChecks.set(key, { state: 'done', ok: false, word: t('seat.noModel'), text: t(entry.connection ? 'ar.checkNeedsModel' : 'ar.checkNeedsEndpoint') });
                     return;
                 }
+                if (!this.autoToolCheckEnabled() && key !== asked) return;
                 this._seatChecks.set(key, { state: 'checking' });
                 OpenAIAIManager.checkToolCalling(entry.connection).then(r => {
                     const text = t('ar.check_' + r.code, { s: ((r.latencyMs || 0) / 1000).toFixed(1), tool: r.tool || '', status: r.status || '', detail: r.detail || '', keys: r.keys || '' });
@@ -540,11 +556,13 @@
             }
             if (typeof this.msSyncRunbar === 'function') this.msSyncRunbar();
         },
-        // The seats that are not green; the arena starts only when this is empty.
+        // The seats that are not ready; the arena starts only when this is empty. With the
+        // automatic check off, a seat nobody checked is not held back.
         arenaStartBlocked() {
             if (this._setupMode === 'campaign') return [];
             return this.setupSlots().slice(0, this.setupSlotCount())
-                .map((slot, i) => this.seatReadiness(slot, i).cls === 'ok' ? null : t('ar.slot', { n: i + 1 }))
+                .map((slot, i) => [slot, i, this.seatReadiness(slot, i).cls])
+                .map(([slot, i, cls]) => cls === 'ok' || (cls === 'idle' && !this.autoToolCheckEnabled()) ? null : t('ar.slot', { n: i + 1 }))
                 .filter(Boolean);
         },
         // An MCP seat plays turn-based by default, with a 180 s round unless one was set:
