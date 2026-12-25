@@ -20,7 +20,7 @@ async function match(sim, url, { bots = 0, lockstep = null, rounds = 0, skip = t
     }
     const g = m.game, errors = [], failures = [];
     Object.assign(g.ui, { roundOptions: turnBased => ({ rounds: turnBased ? rounds : 0, skipFinalWords: skip }),
-        spectatorPowerScore: ai => ai.seat, showErrorMessage: s => errors.push(s), arenaEndFailed: (running, n) => failures.push([running, n]) });
+        spectatorPowerScore: ai => ai.seat, showErrorMessage: s => errors.push(s), arenaEndFailed: running => failures.push(running) });
     const ended = [];
     g.ui.showArenaSummary = (winner, reason) => ended.push({ winner, reason });
     const model = name => ({ name, endpoint: url, model: name, provider: 'openai', maxTokens: 512, language: 'en', lanes, auth: { type: 'none' } });
@@ -144,11 +144,12 @@ test('second barrier: when the match cannot be ended, still no round opens', () 
     assert.equal(h.g.gameStarted, true, 'the end failed, as arranged');
     assert.equal(asked, 1);
     assert.deepEqual([h.mgr._roundNo, ...calls(sim, 'turn')], [2, 2, 2]);
-    assert.deepEqual(h.failures, [[true, 2]], 'and the viewer is told, once');
+    assert.deepEqual(h.failures, [true], 'and the viewer is told, once');
 }));
 
 for (const [what, breakIt] of [
     ['the harness does not stop', h => { h.mgr.stop = () => { throw new Error('broken'); }; }],
+    ['the wait card does not close', h => { h.g.ui.hideFinalWordsWait = () => { throw new Error('broken'); }; }],
     ['the board does not close', h => { h.g.ui.teardownSpectatorUI = () => { throw new Error('broken'); }; }],
     ['the results do not show', h => { h.g.ui.showArenaSummary = () => { throw new Error('broken'); }; }]])
     for (const skip of [true, false]) test(`an ending that breaks halfway is said once (${what}${skip ? '' : ', after the closing statements'})`, () => withSim({}, async (sim, url) => {
@@ -156,9 +157,9 @@ for (const [what, breakIt] of [
         breakIt(h);
         await h.play(() => !h.failures.length, 8000);
         await h.linger();
-        assert.deepEqual(h.failures, [[false, 2]]);
+        assert.deepEqual(h.failures, [false]);
         assert.deepEqual(calls(sim, 'turn'), [2, 2]);
-        if (/board/.test(what)) assert.equal(h.ended.length, 1, 'the results are shown all the same');
+        if (/board|card/.test(what)) assert.equal(h.ended.length, 1, 'the results are shown all the same');
     }));
 
 for (const bots of [2, 1, 0]) test(`every model defeated, ${bots} rule-based seat(s) left: the match ends`, () => withSim({}, async (sim, url) => {
@@ -170,6 +171,7 @@ for (const bots of [2, 1, 0]) test(`every model defeated, ${bots} rule-based sea
     assert.equal(h.g.gameStarted, false);
     assert.deepEqual(h.ended.map(e => e.reason), [bots === 2 ? 'manual' : bots === 1 ? 'last_standing' : 'mutual_destruction']);
     assert.equal(h.mgr._roundLimit.noModels, bots === 2);
+    assert.deepEqual(h.events.filter(e => e.kind === 'round_limit').map(e => e.reason), bots === 2 ? ['no_models'] : []);
     if (bots === 2) assert.equal(h.ended[0].winner.seat, 3, 'the higher score wins');
     assert.ok(calls(sim, 'turn').every(c => c <= 3));
 }));
@@ -183,6 +185,66 @@ test('rule-based seats play on while one model stands, while the models are paus
         assert.equal(h.g.gameStarted, true);
         h.mgr.stop();
     }
+}));
+
+test('the live results card does not use up the watch on the ending, and the watch comes off afterwards', () => withSim({ delay: (nth, id, kind) => (kind === 'closing' ? 700 : 0) }, async (sim, url) => {
+    for (const fails of [true, false]) {
+        const h = await match(sim, url, { rounds: 2, skip: false }), ui = h.g.ui, names = ['hideFinalWordsWait', 'teardownSpectatorUI', 'finalWordsProgress', 'showArenaSummary'];
+        let live = 0, final = 0;
+        Object.assign(ui, { hideFinalWordsWait() {}, teardownSpectatorUI() {}, finalWordsProgress() {},
+            showArenaSummary(w, r, o = {}) { if (o.snapshot) { live++; return; } final++; if (fails) throw new Error('broken'); } });
+        const plain = names.map(n => ui[n]);
+        await h.play(() => !h.mgr._roundLimit.reached);
+        assert.notEqual(ui.showArenaSummary, plain[3], 'watched while the closing statements are out');
+        for (let i = 0; i < 3; i++) ui.showArenaSummary(null, 'manual', { snapshot: true });
+        await h.play(() => !final, 8000);
+        await h.linger();
+        assert.deepEqual([live, final, h.failures], [3, 1, fails ? [false] : []]);
+        assert.deepEqual(names.map(n => ui[n]), plain);
+    }
+}));
+test('an ending that broke in one match does not silence the next, nor bring its wait card back', () => withSim({ delay: (nth, id, kind) => (kind === 'closing' ? 300 : 0) }, async (sim, url) => {
+    const first = await match(sim, url, { rounds: 1, skip: false });
+    let cards = 0, atFailure = null;
+    const progress = first.g.ui.finalWordsProgress = () => { cards++; };
+    first.mgr.stop = () => { atFailure = cards; throw new Error('broken'); };
+    await first.play(() => !first.failures.length, 8000);
+    await new Promise(r => setTimeout(r, 500));
+    await first.linger();
+    assert.equal(cards, atFailure, 'late answers leave the message alone');
+    delete first.mgr.stop;
+    const second = await match(sim, url, { rounds: 1, realm: first.m });
+    assert.equal(second.g.ui.finalWordsProgress, progress, 'the first match has let go of the screen');
+    second.g.ui.showArenaSummary = () => { throw new Error('broken'); };
+    await second.play(() => !second.failures.length, 8000);
+    await second.linger();
+    assert.deepEqual([first.failures, second.failures], [[false], [false]]);
+}));
+test('an ending that does nothing is tried once and said once, also when only rule-based seats are left', () => withSim({}, async (sim, url) => {
+    for (const botsOnly of [false, true]) {
+        const h = await match(sim, url, { rounds: botsOnly ? 10 : 2, bots: 2 });
+        let tried = 0;
+        h.g.endArenaManually = () => { tried++; };
+        if (botsOnly) { await h.play(() => h.mgr._roundNo < 2); for (const ai of h.g.aiManager.aiPlayers.slice(0, 2)) ai._eliminated = true; }
+        await h.play(() => !h.failures.length, 8000);
+        await h.linger();
+        assert.deepEqual([tried, h.failures], [1, [true]]);
+        // Ended is ended: not even a model that is somehow back in play is asked again.
+        const before = calls(sim, 'turn');
+        for (const c of h.mgr.aiControllers) { c.defeated = false; c.aiPlayer._eliminated = false; h.mgr.startTurn(c, Date.now()); }
+        await h.linger();
+        assert.deepEqual(calls(sim, 'turn'), before);
+        h.mgr.stop(); h.g.gameStarted = false;
+    }
+}));
+test('only rule-based seats left while a pause is waiting: the end waits as well', () => withSim({}, async (sim, url) => {
+    const h = await match(sim, url, { rounds: 10, bots: 2 });
+    await h.play(() => h.mgr._roundNo < 2);
+    for (const c of h.mgr.aiControllers) { c.aiPlayer._eliminated = true; h.mgr.markDefeated(c); }
+    for (let i = 1; i < 9; i++) h.mgr.updateTurnBased(i * 100, true);
+    assert.equal(h.g.gameStarted, true);
+    h.mgr.updateTurnBased(900, false);
+    assert.equal(h.g.gameStarted, false);
 }));
 
 test('second barrier: a round opened past the limit by other means sends no request', () => withSim({}, async (sim, url) => {
@@ -301,6 +363,16 @@ test('what a value means: empty and 0 are no limit, anything odd is refused and 
     for (const v of ['-1', -3, '2.5', 1.5, '2,5', 'abc', '3 rounds', '1e3', '+3', '0x10', '10000', '99999999999', NaN, Infinity, true, false, {}, [], [3], '３'])
         assert.deepEqual({ ...UI.parseMaxRounds(v) }, { ok: false, rounds: null }, String(v));
 });
+test('the round shows beside the clock and on the broadcast board', () => {
+    const h = screen(), ui = h.ui, clock = {}, cards = {};
+    h.scope.document.getElementById('broadcastBoard').querySelector = s => (/clock/.test(s) ? clock : cards);
+    Object.assign(ui, { updateSimSpeedButton() {}, seatRanks: () => new Map() });
+    ui.game.openAIAIManager = { turnBased: true, _roundNo: 2, _roundLimit: { rounds: 3 }, aiControllers: [] };
+    try { ui.updateArenaStatus(); } catch (e) { /* the rest of the bar needs a match */ }
+    try { ui.renderBroadcast(); } catch (e) { /* so does the rest of the board */ }
+    assert.equal(h.els.arenaRound.textContent, 'Round 2/3');
+    assert.match(clock.textContent, /Round 2\/3$/);
+});
 test('a refused value blocks the start with a message and keeps the last good one saved', () => {
     const h = screen();
     h.ui.setMaxRounds('3');
@@ -392,17 +464,20 @@ test('a quick match asks first when a limit is set, valid or not, and only then'
     }
 });
 test('a broken ending: the record is saved at once, a dialog stays, and it can be saved again', () => {
-    for (const [running, says] of [[true, /could not be ended/], [false, /broke off/]]) {
-        const h = screen(), ui = h.ui, asked = []; let saved = 0;
-        Object.assign(ui, { downloadTranscripts: () => { saved++; }, hideFinalWordsWait() { throw new Error('gone'); }, showConfirm: (text, yes, o) => asked.push({ text, yes, o }) });
+    for (const [running, says] of [[true, /could not end the match/], [false, /broke off/]]) {
+        const h = screen(), ui = h.ui, asked = []; let saved = 0, hidden = 0;
+        Object.assign(ui, { downloadTranscripts: () => { saved++; }, hideFinalWordsWait() { hidden++; throw new Error('gone'); }, showConfirm: (text, yes, o) => asked.push({ text, yes, o }) });
         ui.game.openAIAIManager = { transcripts: { matchId: 'm1' } };
-        ui.arenaEndFailed(running, 3);
+        ui.arenaEndFailed(running);
         assert.equal(saved, 1);
+        assert.equal(hidden, 1, 'the wait card goes first');
         assert.match(asked[0].text, says); assert.match(asked[0].text, /downloads/);
         asked[0].yes();
         assert.equal(saved, 2);
         ui._lastAutoSavedMatchId = 'm1';
-        ui.arenaEndFailed(running, 3);
+        ui.showConfirm = () => { throw new Error('no dialog'); };
+        ui.arenaEndFailed(running);
+        assert.match(h.said.pop(), says, 'without a dialog, the plain notice');
         assert.equal(saved, 2, 'not twice when the results screen had saved it');
     }
 });

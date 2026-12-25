@@ -72,21 +72,38 @@ const WarRoundLimit = {
             console.error('[round limit] the match did not end cleanly', e);
             if (l.failed) return;
             l.failed = true;
-            if (ui && ui.arenaEndFailed) ui.arenaEndFailed(!!game.gameStarted, l.rounds);
+            if (ui && ui.arenaEndFailed) ui.arenaEndFailed(!!game.gameStarted);
         };
-        // The last two steps may come later, after the closing statements.
-        for (const name of ['teardownSpectatorUI', 'showArenaSummary']) {
-            const inner = ui && ui[name], own = !!ui && Object.prototype.hasOwnProperty.call(ui, name);
-            if (typeof inner !== 'function') continue;
-            ui[name] = function (...args) {
-                if (own) ui[name] = inner; else delete ui[name];
-                try { return inner.apply(this, args); } catch (e) { broken(e); }
-            };
-        }
+        // The last steps may come later, after the closing statements, so they are watched
+        // until the results are up. The live Results card draws with showArenaSummary too,
+        // and that is not the ending. A step before the results that breaks does not keep
+        // them away: it is said once they, and the record they save, are done.
+        WarRoundLimit.release();
+        let early = null;
+        const undo = [], watch = (name, make) => {
+            const inner = ui && ui[name];
+            if (typeof inner !== 'function') return;
+            const outer = ui[name] = make(inner);
+            undo.push(() => { if (ui[name] === outer) ui[name] = inner; });
+        };
+        WarRoundLimit.release = () => { for (const u of undo.splice(0)) u(); };
+        for (const name of ['hideFinalWordsWait', 'teardownSpectatorUI'])
+            watch(name, inner => function (...args) { try { return inner.apply(this, args); } catch (e) { early = early || e; } });
+        // Late answers would put the wait card back over the message.
+        watch('finalWordsProgress', inner => function (...args) { if (!l.failed) return inner.apply(this, args); });
+        watch('showArenaSummary', inner => function (...args) {
+            if (args[2] && args[2].snapshot) return inner.apply(this, args);
+            WarRoundLimit.release();
+            try { inner.apply(this, args); } catch (e) { broken(e); }
+            if (early) broken(early);
+        });
         try { game.endArenaManually(); } catch (e) { broken(e); }
         // Still running: no further round opens all the same (the barriers below).
         if (game.gameStarted) broken(new Error('still running'));
     },
+
+    // Takes the watch above off the screen's methods; set anew by every ending.
+    release() {},
 
     attach() {
         if (typeof OpenAIAIManager === 'undefined') return;
@@ -97,6 +114,7 @@ const WarRoundLimit = {
             proto[name] = WarRoundLimit.HOOKS[name] = make(inner);
         };
         wrap('initFromSetup', inner => async function (...args) {
+            WarRoundLimit.release();      // an ending that never came to its results
             const out = await inner.apply(this, args);
             const ui = this.game && this.game.ui;
             if (this.game && this.game.spectatorMode && ui && typeof ui.roundOptions === 'function') {

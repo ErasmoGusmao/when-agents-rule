@@ -794,9 +794,9 @@ class UIManager {
     }
     // The limit's ending broke halfway: say so in a dialog that stays, and save the
     // record at once, since the results screen that would offer it may never come.
-    arenaEndFailed(stillRunning, n) {
+    arenaEndFailed(stillRunning) {
         const save = () => this.downloadTranscripts();
-        const text = t(stillRunning ? 'ar.limitEndFailed' : 'ar.limitEndBroken', { n }) + ' ' + t('ar.endSaved');
+        const text = t(stillRunning ? 'ar.limitEndFailed' : 'ar.limitEndBroken') + ' ' + t('ar.endSaved');
         try { this.hideFinalWordsWait(); } catch (e) { /* the message below matters more */ }
         const rec = this.game.openAIAIManager && this.game.openAIAIManager.transcripts;
         if (rec && this._lastAutoSavedMatchId !== rec.matchId) save();
