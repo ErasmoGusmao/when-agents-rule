@@ -78,7 +78,7 @@ const HudIcons = {
         'sum.title': 'trophy', 'sum.newArena': 'army', 'sum.analyze': 'auto', 'sum.saveResults': 'bench',
         'sum.saveTranscripts': 'look', 'sum.transcriptNote': 'look', 'sum.evalCardTitle': 'format',
         'sum.chartTitlePower': 'race', 'sum.chartTitleGathered': 'race', 'season.open': 'trophy',
-        'sum.reason.last_standing': 'trophy', 'sum.reason.wonder': 'wonder', 'sum.reason.manual': 'pause',
+        'sum.reason.last_standing': 'trophy', 'sum.reason.wonder': 'wonder', 'sum.reason.manual': 'pause', 'sum.reason.round_limit': 'pause',
         'sum.reason.mutual_destruction': 'defeated', 'sum.reason.gameover': 'speed',
         'series.openBoard': 'bench', 'series.saveJson': 'bench', 'series.pause': 'pause', 'series.resume': 'play',
     },

@@ -577,6 +577,8 @@ body.spectator-mode .mm-fog {
     letter-spacing: 1px;
 }
 
+.sb-round { white-space: nowrap; font-variant-numeric: tabular-nums; font-weight: 700; color: #cdd6e8; }
+
 .sb-alive { color: #cdd6e8; font-weight: 600; }
 .sb-alive b { color: #fff; }
 

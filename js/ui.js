@@ -683,16 +683,119 @@ class UIManager {
         const ls = document.getElementById('setupLockstep');
         if (ls) ls.value = String(this.lockstepSliceMs() || '');
         this.syncRoundTimeoutEnabled();
+        this.syncRoundLimit();
         if (typeof this.msSyncSetupOptions === 'function') this.msSyncSetupOptions();
     }
 
     setTurnBased(on) {
         if (this._arenaConfig) { this._arenaConfig.turnBased = !!on; this.saveSetup(); }
         this.syncRoundTimeoutEnabled();
+        this.syncRoundLimit();
         if (typeof this.msSyncSetupOptions === 'function') this.msSyncSetupOptions();
     }
 
     turnBasedEnabled() { return !!(this._arenaConfig && this._arenaConfig.turnBased); }
+
+    // ---- Round limit and skipped closing statements (js/round-limit.js) ----
+    // What a typed or stored value means: { ok, rounds }. Empty and 0 are "no limit".
+    // Anything else that is not a whole number up to 9999 is refused and said so; it is
+    // never read as "no limit".
+    static parseMaxRounds(v) {
+        if (v != null && typeof v !== 'string' && typeof v !== 'number') return { ok: false, rounds: null };
+        const s = v == null ? '' : String(v).trim();
+        if (s === '') return { ok: true, rounds: 0 };
+        const n = /^[0-9]{1,9}$/.test(s) ? Number(s) : NaN;
+        return n >= 0 && n <= 9999 ? { ok: true, rounds: n } : { ok: false, rounds: null };
+    }
+    // The field as it stands: what is being typed counts at once. It is saved when the
+    // typing is done (a "2" on the way to "2.5" was never meant), and a refused value
+    // never is: it stays visible and blocks the start.
+    maxRoundsState() {
+        return UIManager.parseMaxRounds(this._maxRoundsTyped != null ? this._maxRoundsTyped : (this._arenaConfig && this._arenaConfig.maxRounds));
+    }
+    setMaxRounds(v, done = true) {
+        if (!this._arenaConfig) return;
+        const r = UIManager.parseMaxRounds(v);
+        this._maxRoundsTyped = done && r.ok ? null : String(v);
+        if (done && r.ok) { this._arenaConfig.maxRounds = r.rounds; this.saveSetup(); }
+        this.syncRoundLimit();
+        if (typeof this.msSyncSetupOptions === 'function') this.msSyncSetupOptions();
+    }
+    skipFinalWordsEnabled() { return !!(this._arenaConfig && this._arenaConfig.skipFinalWords === true); }
+    setSkipFinalWords(on) {
+        if (!this._arenaConfig) return;
+        this._arenaConfig.skipFinalWords = !!on;
+        this.saveSetup();
+    }
+    // What a match about to start is held to. Real time has no rounds to count.
+    roundOptions(turnBased) {
+        const r = this.maxRoundsState();
+        if (turnBased && !r.ok) throw new Error(t('ar.maxRoundsBad'));
+        return { rounds: turnBased ? r.rounds : 0, skipFinalWords: this.skipFinalWordsEnabled() };
+    }
+    // The setting in words, for the start bar and the lineup card.
+    roundLimitText(turnBased) {
+        if (!turnBased) return t('ar.limitRealTime');
+        const r = this.maxRoundsState();
+        return !r.ok ? t('ar.limitBad') : r.rounds === 1 ? t('ar.limitOne') : r.rounds ? t('ar.limitN', { n: r.rounds }) : t('ar.limitNone');
+    }
+    syncRoundLimit() {
+        const el = document.getElementById('setupMaxRounds'), note = document.getElementById('setupMaxRoundsNote');
+        const r = this.maxRoundsState(), on = this.turnBasedEnabled();
+        if (el) {
+            const shown = this._maxRoundsTyped != null ? this._maxRoundsTyped : r.ok ? (r.rounds ? String(r.rounds) : '') : String(this._arenaConfig.maxRounds);
+            if (document.activeElement !== el) el.value = shown;
+            el.setAttribute('aria-invalid', String(on && !r.ok));
+        }
+        if (note) {
+            const lanes = on && r.ok && r.rounds && (this._arenaConfig.slots || []).slice(0, this._arenaConfig.count || 4)
+                .some(s => this.laneCountOf((this._arenaConfig.models || []).find(m => m.id === s.control)) > 1);
+            note.textContent = !on ? t('ar.limitRealTime') : !r.ok ? t('ar.maxRoundsBad') : r.rounds ? t('ar.limitLastRound') + (lanes ? ' ' + t('ar.limitLanes') : '') : '';
+            note.style.color = on && (!r.ok || lanes) ? 'var(--ms-danger)' : '';
+        }
+        const skip = document.getElementById('setupSkipFinalWords');
+        if (skip) skip.checked = this.skipFinalWordsEnabled();
+    }
+    // Why this match may not start: a refused value, or a limit js/round-limit.js cannot
+    // enforce (the file did not load, or a method it wraps is gone). null: it may.
+    roundLimitBlocked(turnBased) {
+        if (turnBased && !this.maxRoundsState().ok) return t('ar.maxRoundsBad');
+        const o = this.roundOptions(turnBased);
+        if (!o.rounds && !o.skipFinalWords) return null;
+        const why = typeof WarRoundLimit === 'undefined' ? 'js/round-limit.js' : WarRoundLimit.problem();
+        return why ? t('ar.limitUnbound', { why }) : null;
+    }
+    // Every way into an arena match comes through here first.
+    startLimitedArena(turnBased, start) {
+        const why = this.roundLimitBlocked(turnBased);
+        if (why) { this.showErrorMessage(why); return null; }
+        return start();
+    }
+    startFromSetup() {
+        if (this._setupMode === 'campaign') return this.game.startFromSetup();
+        if (this._maxRoundsTyped != null) this.setMaxRounds(this._maxRoundsTyped);
+        return this.startLimitedArena(this.turnBasedEnabled(), () => this.game.startFromSetup());
+    }
+    // Asked once the match is set up and before its first round: is it really held to
+    // the options? Throwing here ends the start with the reason on screen.
+    assertRoundLimit() {
+        const mgr = this.game.openAIAIManager;
+        if (!this.game.spectatorMode || !mgr) return;
+        const o = this.roundOptions(!!mgr.turnBased);
+        if ((o.rounds || o.skipFinalWords) && !(typeof WarRoundLimit !== 'undefined' && WarRoundLimit.armed(mgr, o)))
+            throw new Error(t('ar.limitUnbound', { why: 'js/round-limit.js' }));
+    }
+    // "Round 2/3", or "Round 2" without a limit; empty before the first and in real time.
+    roundText() {
+        const mgr = this.game && this.game.openAIAIManager;
+        if (!mgr || !mgr.turnBased || !(mgr._roundNo > 0)) return '';
+        const max = mgr._roundLimit && mgr._roundLimit.rounds;
+        return max ? t('spec.roundOf', { n: mgr._roundNo, max }) : t('spec.round', { n: mgr._roundNo });
+    }
+    endedByRoundLimit() {
+        const l = this.game && this.game.openAIAIManager && this.game.openAIAIManager._roundLimit;
+        return !!(l && l.reached);
+    }
 
     // Lockstep, an option of turn-based: world milliseconds per round, or null (off).
     lockstepSliceMs() {
@@ -710,9 +813,9 @@ class UIManager {
     // checkbox rather than sitting there implying it does something in real time.
     syncRoundTimeoutEnabled() {
         const on = this.turnBasedEnabled();
-        // Both subfields belong to turn-based: the deadline, and lockstep, which needs
-        // rounds to freeze the world between.
-        for (const id of ['setupRoundTimeout', 'setupLockstep']) {
+        // All of them belong to turn-based: the deadline, lockstep, which needs rounds to
+        // freeze the world between, and the limit, which counts them.
+        for (const id of ['setupRoundTimeout', 'setupLockstep', 'setupMaxRounds']) {
             const el = document.getElementById(id);
             if (!el) continue;
             el.disabled = !on;
@@ -1608,6 +1711,13 @@ class UIManager {
             // Re-key ids and normalise the imported models, then rebuild a valid config.
             this._arenaModelSeq = 0;
             const cfg = { models: data.models, slots: data.slots, prompt: data.prompt };
+            // The library is what is replaced. What holds the calls down stays as it is
+            // on this screen: the limit, whatever its value, with the rounds it counts.
+            const now = this._arenaConfig || {};
+            for (const k of ['maxRounds', 'skipFinalWords', 'autoToolCheck']) if (k in now) cfg[k] = now[k];
+            // A refused value counts as set: real time would let the match start without it.
+            const limit = this.maxRoundsState();
+            if (!limit.ok || limit.rounds) for (const k of ['turnBased', 'roundTimeoutSec']) if (k in now) cfg[k] = now[k];
             const was = this.rekeyArenaModels(cfg.models);
             if (typeof cfg.prompt !== 'string' || !cfg.prompt.trim()) cfg.prompt = this.getArenaDefaultPrompt();
             const civs = UIManager.civIds().slice(0, 4);
@@ -2627,7 +2737,7 @@ class UIManager {
         if (ta) { this._arenaConfig.prompt = ta.value; this.saveArenaConfig(); }
         const setup = [this.slotToSetupEntry({ civ: 'greek', control: m.id }),
                        this.slotToSetupEntry({ civ: 'persian', control: 'ki' })];
-        return this.game.startArenaFromSetup({ setup, difficulty: 'easy', turnBased: false, preset: 'quick-match' });
+        return this.startLimitedArena(false, () => this.game.startArenaFromSetup({ setup, difficulty: 'easy', turnBased: false, preset: 'quick-match' }));
     }
 
     // Rematch: the match that just ended, again -- same seats and settings, same map
@@ -2646,6 +2756,8 @@ class UIManager {
         }
         const spec = this.game.arenaSpec;
         if (!spec) return this.leaveArenaSummary(false);
+        const why = this.roundLimitBlocked(!!spec.turnBased);   // before the record is purged
+        if (why) { this.showErrorMessage(why); return null; }
         const rec = this.game.openAIAIManager && this.game.openAIAIManager.transcripts;
         try { if (rec) await rec.purge(); } catch (e) { /* starting anyway */ }
         const carried = Object.assign({}, spec, { simSpeed: this.game.simSpeed });
@@ -2774,6 +2886,7 @@ class UIManager {
         const meta = [];
         if (spec && spec.preset === 'quick-match') meta.push(t('lu.quick'));
         meta.push(spec && spec.turnBased ? t('lu.turnBased') : t('lu.realTime'));
+        if (spec && spec.turnBased) meta.push(this.roundLimitText(true));
         if (spec && spec.turnBased && spec.lockstepSliceMs) meta.push(t('lu.lockstep', { n: spec.lockstepSliceMs / 1000 }));
         if (spec && spec.seed) meta.push(t('lu.seed', { seed: spec.seed }));
         head.append(el('span', 'lu-meta', meta.join(' · ')));
@@ -4372,6 +4485,7 @@ class UIManager {
     // Spectator mode UI
     // ----------------------------------------------------------------
     setupSpectatorUI() {
+        this.assertRoundLimit();
         // Spectator layout tweaks (lower minimap, taller leaderboard) live in CSS.
         document.body.classList.add('spectator-mode');
         // A watched match opens with the auto camera on (b1022).
@@ -4960,6 +5074,8 @@ class UIManager {
             const ss = String(t % 60).padStart(2, '0');
             clockEl.textContent = `${mm}:${ss}`;
         }
+        const roundEl = document.getElementById('arenaRound');
+        if (roundEl) { roundEl.textContent = this.roundText(); roundEl.hidden = !roundEl.textContent; }
 
         const players = this.game.aiManager ? this.game.aiManager.aiPlayers : [];
         const alive = players.filter(ai => !this.game.isPlayerEliminated(ai)).length;
@@ -5199,7 +5315,7 @@ class UIManager {
             board.innerHTML = '<span class="bb-clock"></span><span class="bb-cards"></span>';
             clockEl = board.children[0]; cardsEl = board.children[1];
         }
-        clockEl.textContent = clock ? clock.textContent : '';
+        clockEl.textContent = [clock ? clock.textContent : '', this.roundText()].filter(Boolean).join(' · ');
         if (this._broadcastSpeed && clockEl.nextSibling !== this._broadcastSpeed.el) clockEl.after(this._broadcastSpeed.el);
         if (this._broadcastCtl && this._broadcastCtl.parentNode !== board) board.appendChild(this._broadcastCtl);
         if (this._broadcastQuit && board.firstChild !== this._broadcastQuit) board.prepend(this._broadcastQuit);
@@ -6337,6 +6453,7 @@ class UIManager {
     // Arena benchmark summary
     // ----------------------------------------------------------------
     summaryReasonKey(reason) {
+        if (reason === 'manual' && this.endedByRoundLimit()) return 'sum.reason.round_limit';
         const key = 'sum.reason.' + reason;
         return t(key) !== key ? key : 'sum.reason.gameover';
     }
@@ -6817,7 +6934,7 @@ class UIManager {
         const rec = this.game.openAIAIManager && this.game.openAIAIManager.transcripts;
         if (rec && !snapshot) { try { rec.flushAll(); } catch (e) {} }
         this.updateTranscriptOffer(snapshot);
-        if (!snapshot && rec && rec.hasData && rec.hasData() && this.autoSaveTranscriptsEnabled() && this._lastAutoSavedMatchId !== rec.matchId) {
+        if (!snapshot && rec && rec.hasData && rec.hasData() && (this.autoSaveTranscriptsEnabled() || this.endedByRoundLimit()) && this._lastAutoSavedMatchId !== rec.matchId) {
             this._lastAutoSavedMatchId = rec.matchId;
             this.downloadTranscripts({ auto: true });
         }
@@ -7096,6 +7213,8 @@ class UIManager {
         const spec = this.game && this.game.arenaSpec;
         if (!series || !spec || series.stopped || series.round >= series.total) return;
         this.clearSeriesTimer();
+        const why = this.roundLimitBlocked(!!spec.turnBased);   // before the record is purged
+        if (why) { this.showErrorMessage(why); return; }
         const nextRound = series.round + 1;
         const planned = series.schedule?.[nextRound - 1];
         // When stepping into a new stratified block that still has 'random' civ slots,

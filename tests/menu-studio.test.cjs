@@ -241,12 +241,13 @@ test('bespoke SVG icons render for all civs, difficulties, map sizes (4x4 & 2x2)
     }
 });
 
-test('all 21 floating (?) help docs exist and are non-empty in all 4 languages', () => {
+test('all 23 floating (?) help docs exist and are non-empty in all 4 languages', () => {
     const h = studioHarness();
     const ids = [
         'company', 'archival', 'context', 'reply', 'reason', 'language', 'history',
         'sampling', 'samplingExt', 'inlineJson', 'lanes', 'extraBody', 'mcpHub',
-        'difficulty', 'mapSize', 'seed', 'turnBased', 'timeout', 'lockstep', 'autosave', 'survey'
+        'difficulty', 'mapSize', 'seed', 'turnBased', 'timeout', 'lockstep', 'autosave', 'survey',
+        'maxRounds', 'skipFinalWords'
     ];
     for (const lang of ['en', 'de', 'es', 'zh']) {
         h.scope.setUiLang(lang);

@@ -612,7 +612,7 @@
             if (sumTiming) {
                 if (this.turnBasedEnabled()) {
                     const ls = this.lockstepSliceMs();
-                    sumTiming.textContent = `${t('an.turnBased')} · ${this.roundTimeoutSeconds()}s · ${ls ? (ls / 1000) + 's ' + t('ar.fLockstep') : t('ms.lockstepOffShort')}`;
+                    sumTiming.textContent = `${t('an.turnBased')} · ${this.roundTimeoutSeconds()}s · ${this.roundLimitText(true)} · ${ls ? (ls / 1000) + 's ' + t('ar.fLockstep') : t('ms.lockstepOffShort')}`;
                 } else {
                     sumTiming.textContent = t('an.realTime');
                 }
@@ -688,6 +688,7 @@
             sumEl.innerHTML = `<span class="ms-row" style="gap:6px">${this.msDiffIcon(diff)}<strong>${e(stripEmoji(t('diff.' + diff)))}</strong></span>
                 <span class="ms-row" style="gap:5px">${this.msMapSizeIcon(size)}<span class="ms-sub">${size}</span></span>
                 <span class="ms-sub">· ${campaign ? e(t('cmp.count')) + ': ' + this.setupSlotCount() : `${total}× · ${e(timing)}`}</span>
+                ${campaign ? '' : `<span class="ms-pill ${this.turnBasedEnabled() && !this.maxRoundsState().ok ? 'bad' : this.turnBasedEnabled() && this.maxRoundsState().rounds ? 'ok' : 'warn'}">${e(this.roundLimitText(this.turnBasedEnabled()))}</span>`}
                 ${p.nonStandard ? `<span class="ms-pill ${p.customSeats.length ? 'bad' : 'warn'}">${this.msUiIcon('warn')} ${e(t('ms.nonComparable'))}</span>` : ''}
                 ${blocked.length ? `<span class="ms-pill bad">${e(t('ar.startBlocked', { seats: blocked.join(', ') }))}</span>` : ''}`;
         },
